@@ -92,6 +92,10 @@ jobs:
             echo "Documentation Index blockquote was not stripped; aborting sync" >&2
             exit 1
           fi
+          if grep -qiE '^#[[:space:]]+Agent Instructions|^>[[:space:]]+##[[:space:]]+Agent Instructions' "$TARGET_FILE"; then
+            echo "Agent Instructions trailer was not stripped; aborting sync" >&2
+            exit 1
+          fi
           if ! grep -q '^# JetBrains plugin$' "$TARGET_FILE"; then
             echo "Transformed README is missing required '# JetBrains plugin' H1" >&2
             exit 1
@@ -128,7 +132,9 @@ jobs:
               --field sha="$SHA"
 
             # Prefer head-branch match so renames of MESSAGE still find an open sync PR.
-            if [[ -z "$(gh pr list --head "$DESTINATION_BRANCH" --state open --json number --jq '.[0].number')" ]]; then
+            # jq emits literal "null" for a missing element; use // empty so create still runs.
+            EXISTING_PR=$(gh pr list --head "$DESTINATION_BRANCH" --state open --json number --jq '.[0].number // empty')
+            if [[ -z "$EXISTING_PR" ]]; then
               echo "Creating PR"
               gh pr create --title="$MESSAGE" --body="Automatic PR controlled by GitHub Action." --head $DESTINATION_BRANCH
             fi
