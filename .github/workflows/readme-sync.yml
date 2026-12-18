@@ -49,7 +49,7 @@ jobs:
             BEGIN { mode = "leading_blank" }
             { sub(/\r$/, "") }
             mode == "leading_blank" && /^[[:space:]]*$/ { next }
-            mode == "leading_blank" && /^> ## Documentation Index/ { mode = "skip_index"; next }
+            mode == "leading_blank" && /^>[[:space:]]+##[[:space:]]+Documentation Index/ { mode = "skip_index"; next }
             mode == "leading_blank" { mode = "body"; print; next }
             mode == "skip_index" && /^>/ { next }
             mode == "skip_index" && /^[[:space:]]*$/ { next }
@@ -65,7 +65,7 @@ jobs:
             END {
               end = NR
               for (i = 1; i <= NR; i++) {
-                if (lines[i] == "# Agent Instructions" || lines[i] ~ /^> ## Agent Instructions/) {
+                if (lines[i] ~ /^# Agent Instructions[[:space:]]*$/ || lines[i] ~ /^>[[:space:]]+##[[:space:]]+Agent Instructions/) {
                   end = i - 1
                   break
                 }
@@ -84,8 +84,12 @@ jobs:
 
           # Fail closed until Mintlify cutover / on unexpected export shapes.
           # GitBook still serves this URL today; do not publish polluted READMEs.
-          if grep -qE '\{%[[:space:]]*(hint|endhint)|<!DOCTYPE|<html' "$TARGET_FILE"; then
+          if grep -qiE '\{%|<!doctype[[:space:]]+html|<html[[:space:]>]' "$TARGET_FILE"; then
             echo "docs.snyk.io export still looks like GitBook/HTML; aborting sync until Mintlify cutover" >&2
+            exit 1
+          fi
+          if grep -q '^>[[:space:]]\+##[[:space:]]\+Documentation Index' "$TARGET_FILE"; then
+            echo "Documentation Index blockquote was not stripped; aborting sync" >&2
             exit 1
           fi
           if ! grep -q '^# JetBrains plugin$' "$TARGET_FILE"; then
@@ -100,7 +104,7 @@ jobs:
 
           # Add markers back to the README.md if they are not already present
           if ! grep -q '<!-- Plugin description start -->' "$TARGET_FILE"; then
-          sed -i '/^# JetBrains plugins$/a\
+          sed -i '/^# JetBrains plugin$/a\
           <!-- Plugin description start -->' "$TARGET_FILE"
           fi
 
@@ -123,7 +127,8 @@ jobs:
               --field branch="$DESTINATION_BRANCH" \
               --field sha="$SHA"
 
-            if [[ ! $(gh pr list --search "$MESSAGE" 2>&1 | grep -e "$MESSAGE";) ]]; then
+            # Prefer head-branch match so renames of MESSAGE still find an open sync PR.
+            if [[ -z "$(gh pr list --head "$DESTINATION_BRANCH" --state open --json number --jq '.[0].number')" ]]; then
               echo "Creating PR"
               gh pr create --title="$MESSAGE" --body="Automatic PR controlled by GitHub Action." --head $DESTINATION_BRANCH
             fi
