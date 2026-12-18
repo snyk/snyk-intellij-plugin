@@ -15,25 +15,43 @@ jobs:
           git config --global user.email "noreply@snyk.io"
           git config --global user.name "$GITHUB_ACTOR"
           gh repo clone snyk/$DESTINATION_REPOSITORY $DESTINATION_REPOSITORY -- --depth=1 --quiet
-          gh repo clone snyk/user-docs docs -- --depth=1 --quiet
           git -C ./$DESTINATION_REPOSITORY checkout -B $DESTINATION_BRANCH
 
-          cp $SOURCE_PATH ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
-          sed -i \
-              -E \
-              -e '1{/^---$/{:frontmatter;N;/\n---$/!bfrontmatter;s/.*/# JetBrains plugin/}}' \
-              -e '/^<\/?(Note|Warning|Info|Tip|Tabs|Tab|Frame)[^>]*>$/d' \
-              -e 's|\]\(/|](https://docs.snyk.io/|g' \
-              ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
-          sed -i \
-              -e "s|../../../.gitbook/assets/|https://github.com/snyk/user-docs/raw/HEAD/docs/.gitbook/assets/|g" \
-              ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
-          sed -i \
-              -E "s|\!\\[([[:alnum:][:space:][:punct:]]*)\]\(<([[:alnum:][:punct:]\-\.\/:[:space:]\(\)]+)>\)|<img src=\"\2\" alt=\"\1\" />|g" \
-              ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
-          sed -i \
-              -E 's|(\{%.*%\})||g' \
-              ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
+          # Fetch the rendered Markdown export from docs.snyk.io (Mintlify .md endpoint).
+          # Docs guidance (IDA-817): prefer this over cloning .mdx from snyk/user-docs.
+          curl -fsSL "$SOURCE_URL" -o ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
+
+          # Strip YAML frontmatter between the first two --- lines, if present.
+          # Mintlify's .md export may include title/description frontmatter that is not
+          # useful in the GitHub README / JetBrains marketplace description.
+          awk '
+            BEGIN { in_fm = 0; done_fm = 0 }
+            !done_fm && NR == 1 && $0 == "---" { in_fm = 1; next }
+            in_fm && $0 == "---" { in_fm = 0; done_fm = 1; next }
+            in_fm { next }
+            { print }
+          ' ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT > ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT.tmp
+          mv ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT.tmp ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
+
+          # Strip the leading Documentation Index blockquote Mintlify prepends to .md exports.
+          awk '
+            BEGIN { mode = "leading_blank" }
+            mode == "leading_blank" && /^[[:space:]]*$/ { next }
+            mode == "leading_blank" && /^> ## Documentation Index/ { mode = "skip_index"; next }
+            mode == "leading_blank" { mode = "body"; print; next }
+            mode == "skip_index" && /^>/ { next }
+            mode == "skip_index" && /^[[:space:]]*$/ { next }
+            mode == "skip_index" { mode = "body"; print; next }
+            { print }
+          ' ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT > ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT.tmp
+          mv ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT.tmp ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
+
+          # patchPluginXml requires a "# JetBrains plugin" H1 (see build.gradle.kts).
+          if ! grep -q '^# JetBrains plugin$' ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT; then
+            { echo '# JetBrains plugin'; echo; cat ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT; } \
+              > ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT.tmp
+            mv ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT.tmp ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
+          fi
 
           # Add markers back to the README.md if they are not already present
           if ! grep -q '<!-- Plugin description start -->' ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT; then
@@ -69,9 +87,9 @@ jobs:
             echo "No documentation changes detected, exiting."
           fi
         env:
-          SOURCE_PATH: ./docs/developer-tools/integrations/snyk-ide-plugins-and-extensions/jetbrains-plugin.mdx
+          SOURCE_URL: https://docs.snyk.io/developer-tools/integrations/snyk-ide-plugins-and-extensions/jetbrains-plugin.md
           FILE_TO_COMMIT: README.md
           DESTINATION_REPOSITORY: snyk-intellij-plugin
           DESTINATION_BRANCH: docs/automatic-gitbook-update
-          MESSAGE: 'docs: synchronizing README from snyk/user-docs'
+          MESSAGE: 'docs: synchronizing README from docs.snyk.io'
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
