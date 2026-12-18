@@ -23,7 +23,7 @@ jobs:
 
           # Fetch the rendered Markdown export from docs.snyk.io (Mintlify .md endpoint).
           # Docs guidance (IDA-817): prefer this over cloning .mdx from snyk/user-docs.
-          curl -fsSL "$SOURCE_URL" -o "$TARGET_FILE"
+          curl -fsSL --connect-timeout 15 --max-time 60 "$SOURCE_URL" -o "$TARGET_FILE"
 
           # Strip YAML frontmatter between the first two --- lines, if present.
           # Mintlify's .md export may include title/description frontmatter that is not
