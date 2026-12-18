@@ -20,6 +20,12 @@ jobs:
 
           cp $SOURCE_PATH ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
           sed -i \
+              -E \
+              -e '1{/^---$/{:frontmatter;N;/\n---$/!bfrontmatter;s/.*/# JetBrains plugin/}}' \
+              -e '/^<\/?(Note|Warning|Info|Tip|Tabs|Tab|Frame)[^>]*>$/d' \
+              -e 's|\]\(/|](https://docs.snyk.io/|g' \
+              ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
+          sed -i \
               -e "s|../../../.gitbook/assets/|https://github.com/snyk/user-docs/raw/HEAD/docs/.gitbook/assets/|g" \
               ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
           sed -i \
@@ -63,7 +69,7 @@ jobs:
             echo "No documentation changes detected, exiting."
           fi
         env:
-          SOURCE_PATH: ./docs/docs/developer-tools/snyk-ide-plugins-and-extensions/jetbrains-plugin/README.md
+          SOURCE_PATH: ./docs/developer-tools/integrations/snyk-ide-plugins-and-extensions/jetbrains-plugin.mdx
           FILE_TO_COMMIT: README.md
           DESTINATION_REPOSITORY: snyk-intellij-plugin
           DESTINATION_BRANCH: docs/automatic-gitbook-update
