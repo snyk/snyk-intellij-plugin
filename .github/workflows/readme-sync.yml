@@ -76,6 +76,10 @@ jobs:
           ' "$TARGET_FILE" > "$TARGET_FILE.tmp"
           mv "$TARGET_FILE.tmp" "$TARGET_FILE"
 
+          # Mintlify's .md export rewrites in-navigation links to *.md URLs for agents.
+          # GitHub README and patchPluginXml marketplace HTML should open the HTML docs pages.
+          sed -i -E 's|\]\((https://docs\.snyk\.io/[^)#?]+)\.md(#[^)]*)?\)|](\1\2)|g' "$TARGET_FILE"
+
           # patchPluginXml requires a "# JetBrains plugin" H1 (see build.gradle.kts).
           if ! grep -q '^# JetBrains plugin$' "$TARGET_FILE"; then
             { echo '# JetBrains plugin'; echo; cat "$TARGET_FILE"; } > "$TARGET_FILE.tmp"
