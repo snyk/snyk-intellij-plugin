@@ -11,39 +11,114 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: |
+          set -euo pipefail
+
           gh auth setup-git
           git config --global user.email "noreply@snyk.io"
           git config --global user.name "$GITHUB_ACTOR"
           gh repo clone snyk/$DESTINATION_REPOSITORY $DESTINATION_REPOSITORY -- --depth=1 --quiet
-          gh repo clone snyk/user-docs docs -- --depth=1 --quiet
           git -C ./$DESTINATION_REPOSITORY checkout -B $DESTINATION_BRANCH
 
-          cp $SOURCE_PATH ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
-          sed -i \
-              -E \
-              -e '1{/^---$/{:frontmatter;N;/\n---$/!bfrontmatter;s/.*/# JetBrains plugin/}}' \
-              -e '/^<\/?(Note|Warning|Info|Tip|Tabs|Tab|Frame)[^>]*>$/d' \
-              -e 's|\]\(/|](https://docs.snyk.io/|g' \
-              ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
-          sed -i \
-              -e "s|../../../.gitbook/assets/|https://github.com/snyk/user-docs/raw/HEAD/docs/.gitbook/assets/|g" \
-              ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
-          sed -i \
-              -E "s|\!\\[([[:alnum:][:space:][:punct:]]*)\]\(<([[:alnum:][:punct:]\-\.\/:[:space:]\(\)]+)>\)|<img src=\"\2\" alt=\"\1\" />|g" \
-              ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
-          sed -i \
-              -E 's|(\{%.*%\})||g' \
-              ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
+          TARGET_FILE=./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
 
-          # Add markers back to the README.md if they are not already present
-          if ! grep -q '<!-- Plugin description start -->' ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT; then
-          sed -i '/^# JetBrains plugins$/a\
-          <!-- Plugin description start -->' ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
+          # Fetch the rendered Markdown export from docs.snyk.io (Mintlify .md endpoint).
+          # Docs guidance (IDA-817): prefer this over cloning .mdx from snyk/user-docs.
+          curl -fsSL --connect-timeout 15 --max-time 60 "$SOURCE_URL" -o "$TARGET_FILE"
+
+          # Strip YAML frontmatter between the first two --- lines, if present.
+          # Mintlify's .md export may include title/description frontmatter that is not
+          # useful in the GitHub README / JetBrains marketplace description.
+          awk '
+            BEGIN { in_fm = 0; done_fm = 0 }
+            { sub(/\r$/, "") }
+            !done_fm && NR == 1 && $0 == "---" { in_fm = 1; next }
+            in_fm && $0 == "---" { in_fm = 0; done_fm = 1; next }
+            in_fm { next }
+            { print }
+            END {
+              if (in_fm) {
+                print "Unclosed YAML frontmatter in docs.snyk.io export" > "/dev/stderr"
+                exit 1
+              }
+            }
+          ' "$TARGET_FILE" > "$TARGET_FILE.tmp"
+          mv "$TARGET_FILE.tmp" "$TARGET_FILE"
+
+          # Strip the leading Documentation Index blockquote Mintlify prepends to .md exports.
+          awk '
+            BEGIN { mode = "leading_blank" }
+            { sub(/\r$/, "") }
+            mode == "leading_blank" && /^[[:space:]]*$/ { next }
+            mode == "leading_blank" && /^>[[:space:]]+##[[:space:]]+Documentation Index/ { mode = "skip_index"; next }
+            mode == "leading_blank" { mode = "body"; print; next }
+            mode == "skip_index" && /^>/ { next }
+            mode == "skip_index" && /^[[:space:]]*$/ { next }
+            mode == "skip_index" { mode = "body"; print; next }
+            { print }
+          ' "$TARGET_FILE" > "$TARGET_FILE.tmp"
+          mv "$TARGET_FILE.tmp" "$TARGET_FILE"
+
+          # Drop Mintlify/GitBook agent instruction trailers (and a trailing --- /
+          # blank separator) so they never reach patchPluginXml (H1 → EOF).
+          awk '
+            { sub(/\r$/, ""); lines[NR] = $0 }
+            END {
+              end = NR
+              for (i = 1; i <= NR; i++) {
+                if (lines[i] ~ /^# Agent Instructions[[:space:]]*$/ || lines[i] ~ /^>[[:space:]]+##[[:space:]]+Agent Instructions/) {
+                  end = i - 1
+                  break
+                }
+              }
+              while (end > 0 && (lines[end] == "" || lines[end] == "---")) end--
+              for (i = 1; i <= end; i++) print lines[i]
+            }
+          ' "$TARGET_FILE" > "$TARGET_FILE.tmp"
+          mv "$TARGET_FILE.tmp" "$TARGET_FILE"
+
+          # Mintlify's .md export rewrites in-navigation links to *.md URLs for agents.
+          # GitHub README and patchPluginXml marketplace HTML should open the HTML docs pages.
+          sed -i -E 's|\]\((https://docs\.snyk\.io/[^)#?]+)\.md(#[^)]*)?\)|](\1\2)|g' "$TARGET_FILE"
+
+          # patchPluginXml requires a "# JetBrains plugin" H1 (see build.gradle.kts).
+          if ! grep -q '^# JetBrains plugin$' "$TARGET_FILE"; then
+            { echo '# JetBrains plugin'; echo; cat "$TARGET_FILE"; } > "$TARGET_FILE.tmp"
+            mv "$TARGET_FILE.tmp" "$TARGET_FILE"
           fi
 
-          if ! grep -q '<!-- Plugin description end -->' ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT; then
+          # Fail closed until Mintlify cutover / on unexpected export shapes.
+          # GitBook still serves this URL today; do not publish polluted READMEs.
+          if grep -qiE '\{%|<!doctype[[:space:]]+html|<html[[:space:]>]' "$TARGET_FILE"; then
+            echo "docs.snyk.io export still looks like GitBook/HTML; aborting sync until Mintlify cutover" >&2
+            exit 1
+          fi
+          if grep -q '^>[[:space:]]\+##[[:space:]]\+Documentation Index' "$TARGET_FILE"; then
+            echo "Documentation Index blockquote was not stripped; aborting sync" >&2
+            exit 1
+          fi
+          if grep -qiE '^#[[:space:]]+Agent Instructions|^>[[:space:]]+##[[:space:]]+Agent Instructions' "$TARGET_FILE"; then
+            echo "Agent Instructions trailer was not stripped; aborting sync" >&2
+            exit 1
+          fi
+          if ! grep -q '^# JetBrains plugin$' "$TARGET_FILE"; then
+            echo "Transformed README is missing required '# JetBrains plugin' H1" >&2
+            exit 1
+          fi
+          # Require more than a stub H1 so empty/unclosed-frontmatter wipes cannot publish.
+          if [[ $(wc -c < "$TARGET_FILE") -lt 200 ]]; then
+            echo "Transformed README is suspiciously small; aborting sync" >&2
+            exit 1
+          fi
+
+          # Add markers back to the README.md if they are not already present
+          if ! grep -q '<!-- Plugin description start -->' "$TARGET_FILE"; then
+          sed -i '/^# JetBrains plugin$/a\
+          <!-- Plugin description start -->' "$TARGET_FILE"
+          fi
+
+          if ! grep -q '<!-- Plugin description end -->' "$TARGET_FILE"; then
           sed -i '/^## Supported languages/i\
-          <!-- Plugin description end -->' ./$DESTINATION_REPOSITORY/$FILE_TO_COMMIT
+          <!-- Plugin description end -->' "$TARGET_FILE"
           fi
 
           if [[ $(git -C ./$DESTINATION_REPOSITORY status --porcelain) ]]; then
@@ -60,7 +135,10 @@ jobs:
               --field branch="$DESTINATION_BRANCH" \
               --field sha="$SHA"
 
-            if [[ ! $(gh pr list --search "$MESSAGE" 2>&1 | grep -e "$MESSAGE";) ]]; then
+            # Prefer head-branch match so renames of MESSAGE still find an open sync PR.
+            # jq emits literal "null" for a missing element; use // empty so create still runs.
+            EXISTING_PR=$(gh pr list --head "$DESTINATION_BRANCH" --state open --json number --jq '.[0].number // empty')
+            if [[ -z "$EXISTING_PR" ]]; then
               echo "Creating PR"
               gh pr create --title="$MESSAGE" --body="Automatic PR controlled by GitHub Action." --head $DESTINATION_BRANCH
             fi
@@ -69,9 +147,9 @@ jobs:
             echo "No documentation changes detected, exiting."
           fi
         env:
-          SOURCE_PATH: ./docs/developer-tools/integrations/snyk-ide-plugins-and-extensions/jetbrains-plugin.mdx
+          SOURCE_URL: https://docs.snyk.io/developer-tools/integrations/snyk-ide-plugins-and-extensions/jetbrains-plugin.md
           FILE_TO_COMMIT: README.md
           DESTINATION_REPOSITORY: snyk-intellij-plugin
           DESTINATION_BRANCH: docs/automatic-gitbook-update
-          MESSAGE: 'docs: synchronizing README from snyk/user-docs'
+          MESSAGE: 'docs: synchronizing README from docs.snyk.io'
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
